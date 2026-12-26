@@ -1,6 +1,7 @@
 ---
 import SEO from "../components/SEO.astro";
 import "../styles/global.css";
+import { resolveUmamiConfig } from "../../scripts/umami-config.mjs";
 
 interface Props {
   title: string;
@@ -11,6 +12,10 @@ interface Props {
 }
 
 const { title, description, image, type, jsonLd } = Astro.props;
+const umami = resolveUmamiConfig(
+  import.meta.env.PUBLIC_UMAMI_URL,
+  import.meta.env.PUBLIC_UMAMI_WEBSITE_ID,
+);
 ---
 
 <!doctype html>
@@ -37,6 +42,14 @@ const { title, description, image, type, jsonLd } = Astro.props;
       })();
     </script>
     <!-- End Matomo Code -->
+    {import.meta.env.PROD && umami && (
+      <script
+        is:inline
+        defer
+        src={umami.scriptUrl}
+        data-website-id={umami.websiteId}
+      ></script>
+    )}
     <script is:inline>
   (function() {
     var stored = localStorage.getItem("theme");

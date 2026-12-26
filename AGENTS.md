@@ -201,9 +201,19 @@ Blog posts here are empirical, investigative technical pieces (see the neural-ne
 
 ## Analytics
 
-Only **Umami** (self-hosted at `umami.khanpikehome.com`, homelab `apps/umami`, website ID `e195e031-845c-4950-a08b-bd4a44038ab3`) — wired in [src/layouts/BaseLayout.astro](src/layouts/BaseLayout.astro). GoatCounter was removed in commit `19819ed`. Umami runs on the same parent domain as the rest of the homelab so household-wide blocklists can't filter it selectively.
+Personal-site keeps Matomo enabled by default in `src/layouts/BaseLayout.astro`
+(site ID 1). Umami is optional parallel tracking: Astro emits its script only
+for production builds when both `PUBLIC_UMAMI_URL` (HTTPS collector origin
+only, optional trailing slash) and `PUBLIC_UMAMI_WEBSITE_ID` (actual website
+UUID) are supplied. Leave both unset to preserve Matomo-only behavior; setting
+only one is an error. No default URL or ID is used.
 
-If you swap analytics: update the `script-src` (script origin) and `connect-src` (API origin — Umami POSTs to `/api/send`) entries in `SHARED_ORIGINS`/`CSP_DIRECTIVES` in `scripts/sync-csp-hashes.mjs` (single-sourced into both `public/_headers` and `Caddyfile` on build). A new inline shim is hashed automatically by the postbuild step.
+For local builds, export both values before `pnpm build`. The canonical
+`just deploy` build inherits them from its build environment; `build.env.sops`
+may hold the public values. `scripts/sync-csp-hashes.mjs` reads Umami's origin
+from the built script tag and adds it to `script-src` and `connect-src` in the
+Pages artifact, source `_headers`, and Caddyfile. Do not hand-edit generated
+CSP files.
 
 ## Contact form
 
