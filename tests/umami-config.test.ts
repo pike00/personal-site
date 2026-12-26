@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { resolveUmamiConfig } from "../scripts/umami-config.mjs";
 
-// This documented pair is used only as a deterministic, non-network test input.
-// The resolver does not treat it as a default or verify it against a live site.
-const documentedUrl = "https://umami.khanpikehome.com/";
-const documentedWebsiteId = "e195e031-845c-4950-a08b-bd4a44038ab3";
+// Infra-confirmed non-secret config is used only as a deterministic test input.
+// The resolver never treats it as a runtime default or makes a network request.
+const documentedUrl = "https://umami-collect.khanpikehome.com/";
+const documentedWebsiteId = "09d5f270-c990-4eaf-806c-6348c4693a44";
 
 describe("resolveUmamiConfig", () => {
   it("disables Umami when both optional inputs are absent", () => {
@@ -13,8 +13,8 @@ describe("resolveUmamiConfig", () => {
 
   it("resolves the supplied origin and website UUID without a network request", () => {
     expect(resolveUmamiConfig(documentedUrl, documentedWebsiteId)).toEqual({
-      origin: "https://umami.khanpikehome.com",
-      scriptUrl: "https://umami.khanpikehome.com/script.js",
+      origin: "https://umami-collect.khanpikehome.com",
+      scriptUrl: "https://umami-collect.khanpikehome.com/script.js",
       websiteId: documentedWebsiteId,
     });
   });
@@ -30,7 +30,7 @@ describe("resolveUmamiConfig", () => {
 
   it("rejects a collector URL that includes an API path", () => {
     expect(() =>
-      resolveUmamiConfig("https://umami.khanpikehome.com/api/send", documentedWebsiteId),
+      resolveUmamiConfig("https://umami-collect.khanpikehome.com/api/send", documentedWebsiteId),
     ).toThrow("PUBLIC_UMAMI_URL must be an HTTPS origin only");
   });
 });
