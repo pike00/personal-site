@@ -1,22 +1,19 @@
 #!/usr/bin/env node
 /**
- * Single-source the Content-Security-Policy across BOTH deploy targets:
- *   - public/_headers  (served by Cloudflare Pages — the live deploy)
- *   - Caddyfile        (the alternative self-hosted container build)
+ * Single-source the Content-Security-Policy across the Cloudflare Pages build
+ * output and its source header, plus the alternative self-hosted Caddy build:
+ *   - dist/_headers    (the actual Cloudflare Pages deploy artifact)
+ *   - public/_headers (source copied into the next build)
+ *   - Caddyfile        (alternative self-hosted build)
  *
- * The whole CSP is assembled here from one structured definition (CSP_DIRECTIVES
- * + the SHARED_ORIGINS constants) plus the SHA-256 hashes of every inline
- * <script> Astro emitted into dist/. The resulting policy string is written
- * verbatim into both files, in each file's own syntax. Because the policy is
- * generated from one source, the two files can no longer silently diverge —
- * the documented footgun where a stale Caddyfile hash silently breaks React
- * hydration on /publications/ in the self-hosted build.
+ * The policy combines one structured directive definition, validated Umami
+ * origins found in Astro's built tracker tags, and hashes of every inline
+ * script Astro emitted. The postbuild sync keeps the deployed Pages artifact,
+ * source header, and Caddyfile aligned.
  *
- * Astro emits inline scripts whose contents (and therefore hashes) change on
- * every Astro version bump. Without this sync an upgrade ships a CSP that
- * blocks the new inline scripts, breaking hydration with no visible build
- * error. This runs as a package.json `postbuild` step so every build emits a
- * fresh, consistent CSP into both files before the wrangler deploy uploads dist/.
+ * Astro inline script hashes can change on version bumps. This postbuild step
+ * reads the generated HTML so Vite-loaded .env values and CSP use the same
+ * Umami script origin before Wrangler uploads dist/.
  *
  * Exits non-zero if no inline scripts are found (unexpected for an Astro build)
  * or if either target file is missing a CSP directive to rewrite.
@@ -25,6 +22,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveUmamiConfig } from "./umami-config.mjs";
 
 const DIST_DIR = "dist";
 
@@ -37,39 +35,47 @@ const SHARED_ORIGINS = {
   // connect-src only — the DocSearch JS is bundled from npm, not a CDN.
   algolia: "https://*.algolia.net https://*.algolianet.com https://*.algolia.io",
 };
+// Umami is discovered from the built HTML below, after Astro/Vite has resolved
+// any supported .env values into the script tag.
 
-// The full CSP, single-sourced. `script-src` receives the computed inline-script
-// hashes at build time (spliced in after 'self'); every other directive is
-// static. Order is preserved in the emitted policy string.
-const CSP_DIRECTIVES = [
-  ["default-src", ["'self'"]],
-  ["script-src", ["'self'", "__HASHES__", SHARED_ORIGINS.matomo, SHARED_ORIGINS.turnstile]],
-  ["connect-src", ["'self'", SHARED_ORIGINS.matomo, SHARED_ORIGINS.turnstile, SHARED_ORIGINS.algolia]],
-  ["style-src", ["'self'", "'unsafe-inline'"]],
-  ["img-src", ["'self'", "data:"]],
-  ["font-src", ["'self'"]],
-  ["frame-src", ["'self'", SHARED_ORIGINS.turnstile]],
-  ["frame-ancestors", ["'self'"]],
-];
+// Build the full policy from the validated Umami origins found in the built HTML.
+function getCspDirectives(umamiOrigins) {
+  const trackerOrigins = [
+    ...new Set([SHARED_ORIGINS.matomo, ...umamiOrigins]),
+  ];
+  return [
+    ["default-src", ["'self'"]],
+    ["script-src", ["'self'", "__HASHES__", ...trackerOrigins, SHARED_ORIGINS.turnstile]],
+    ["connect-src", ["'self'", ...trackerOrigins, SHARED_ORIGINS.turnstile, SHARED_ORIGINS.algolia]],
+    ["style-src", ["'self'", "'unsafe-inline'"]],
+    ["img-src", ["'self'", "data:"]],
+    ["font-src", ["'self'"]],
+    ["frame-src", ["'self'", SHARED_ORIGINS.turnstile]],
+    ["frame-ancestors", ["'self'"]],
+  ];
+}
 
-// Each target file: its path and how to splice the policy into its own syntax.
+// Update the Pages artifact as well as its source for the next build.
 const TARGETS = [
   {
+    path: "dist/_headers",
+    pattern: /(Content-Security-Policy:)[^\n]*/,
+    replace: (policy) => `$1 ${policy}`,
+  },
+  {
     path: "public/_headers",
-    // Cloudflare _headers: `  Content-Security-Policy: <policy>` (unquoted).
     pattern: /(Content-Security-Policy:)[^\n]*/,
     replace: (policy) => `$1 ${policy}`,
   },
   {
     path: "Caddyfile",
-    // Caddy header directive: `Content-Security-Policy "<policy>"` (quoted).
     pattern: /(Content-Security-Policy )"[^"]*"/,
     replace: (policy) => `$1"${policy}"`,
   },
 ];
 
-function buildPolicy(sortedHashes) {
-  return CSP_DIRECTIVES.map(([directive, sources]) => {
+function buildPolicy(sortedHashes, umamiOrigins) {
+  return getCspDirectives(umamiOrigins).map(([directive, sources]) => {
     const expanded = sources.flatMap((s) =>
       s === "__HASHES__" ? sortedHashes : [s]
     );
@@ -89,6 +95,37 @@ function walkHtml(dir) {
     }
   }
   return out;
+}
+
+function extractUmamiOrigins(html) {
+  const origins = new Set();
+  const scriptTags = /<script\b([^>]*)>/gi;
+
+  for (const match of html.matchAll(scriptTags)) {
+    const attributes = match[1];
+    const websiteId = attributes.match(/\bdata-website-id\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (websiteId === undefined) continue;
+
+    const src = attributes.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (!src) {
+      throw new Error("Umami script tag is missing its src attribute.");
+    }
+
+    let scriptUrl;
+    try {
+      scriptUrl = new URL(src);
+    } catch {
+      throw new Error("Umami script src must be an absolute HTTPS URL.");
+    }
+
+    const umami = resolveUmamiConfig(scriptUrl.origin, websiteId);
+    if (scriptUrl.href !== umami.scriptUrl) {
+      throw new Error("Umami script src must be the root-origin /script.js endpoint.");
+    }
+    origins.add(umami.origin);
+  }
+
+  return origins;
 }
 
 function extractInlineScripts(html) {
@@ -120,8 +157,10 @@ if (htmlFiles.length === 0) {
 }
 
 const hashes = new Set();
-for (const f of htmlFiles) {
-  const html = readFileSync(f, "utf8");
+const umamiOrigins = new Set();
+for (const file of htmlFiles) {
+  const html = readFileSync(file, "utf8");
+  for (const origin of extractUmamiOrigins(html)) umamiOrigins.add(origin);
   for (const body of extractInlineScripts(html)) {
     hashes.add(`'sha256-${sha256Base64(body)}'`);
   }
@@ -136,7 +175,7 @@ if (hashes.size === 0) {
 }
 
 const sortedHashes = [...hashes].sort();
-const policy = buildPolicy(sortedHashes);
+const policy = buildPolicy(sortedHashes, [...umamiOrigins]);
 
 let changed = false;
 for (const target of TARGETS) {

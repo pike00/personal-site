@@ -99,6 +99,45 @@ Astro injects the short commit hash into the footer via `astro.config.mjs` (`imp
 - **CSP hashes must regenerate before deploy.** `scripts/sync-csp-hashes.mjs` runs as the `postbuild` hook of `pnpm build`, so a clean `just deploy` handles it; only the alternative Caddy container path bypasses it (see below).
 - **The pre-push secret scanner runs on push, not deploy.** Going from "merged commit" to "live site" never reaches the scanner. Secrets in committed code WILL deploy. The scanner only protects the GitHub mirror.
 
+### Proposed independent Ares release checkout (pending policy approval)
+
+The owner has proposed `/home/will/projects/personal-site-release` as an
+additional production release checkout on Ares. This proposal is **not active**
+until this policy change is reviewed and integrated; until then, this path is
+not an authorized deployment source. Do not alter or reuse another checkout's
+local history, submodule state, drafts, or private content to populate it.
+
+After approval, this path must be a standalone clone, not a linked worktree.
+Before any integration or deploy, require all of the following:
+
+1. `just context` reports `host=ares` and
+   `repo=/home/will/projects/personal-site-release`.
+2. `git remote get-url origin` is exactly
+   `https://github.com/pike00/personal-site.git` (no embedded credentials).
+3. The current branch is `main` and `git rev-parse --git-common-dir` resolves
+   to this checkout's own `.git`, not another checkout's common directory.
+4. Before importing any task commit, fetch `origin main`, record the fetched
+   `origin/main` SHA and local `HEAD`, and require exact equality plus a clean
+   tree. Keep that matching SHA as the release review's base evidence.
+5. Import only the exact reviewed task-owned commit(s) based on that SHA. After
+   import, `main` may be ahead only by those commits: verify
+   `git log --oneline origin/main..HEAD` lists exactly the approved commits and
+   `git rev-list --count origin/main..HEAD` matches their count. Any other
+   ahead commits or divergence is a stop.
+6. Require `git status --porcelain` to remain empty, push normally, then fetch
+   and verify the published SHA. Deploy only from this checkout after that
+   publication check succeeds.
+7. The existing `just deploy` recipe only checks tracked/index changes, so the
+   preflight is mandatory; do not treat its dirty-tree check as sufficient.
+
+Never import unrelated private/local-only commits or user content from another
+clone; reviewed task-owned commits are the only import exception. Never deploy
+from a linked worktree. Keep `build.env.sops` encrypted and edit only through
+the documented SOPS edit workflow. Set public Umami build inputs there only
+after infrastructure gates pass. After deploy, verify the Pages/footer SHA,
+Umami script and correct site/pageview, and Matomo remains active; do not cut
+over or remove Matomo.
+
 ### Secrets
 
 `build.env.sops` at the repo root holds the Cloudflare deploy secrets (NOT GitHub repo settings — those have no role anymore). These are deploy-only; the dev stack needs none, and there is no `.env`:
@@ -201,9 +240,19 @@ Blog posts here are empirical, investigative technical pieces (see the neural-ne
 
 ## Analytics
 
-Only **Umami** (self-hosted at `umami.khanpikehome.com`, homelab `apps/umami`, website ID `e195e031-845c-4950-a08b-bd4a44038ab3`) — wired in [src/layouts/BaseLayout.astro](src/layouts/BaseLayout.astro). GoatCounter was removed in commit `19819ed`. Umami runs on the same parent domain as the rest of the homelab so household-wide blocklists can't filter it selectively.
+Personal-site keeps Matomo enabled by default in `src/layouts/BaseLayout.astro`
+(site ID 1). Umami is optional parallel tracking: Astro emits its script only
+for production builds when both `PUBLIC_UMAMI_URL` (HTTPS collector origin
+only, optional trailing slash) and `PUBLIC_UMAMI_WEBSITE_ID` (actual website
+UUID) are supplied. Leave both unset to preserve Matomo-only behavior; setting
+only one is an error. No default URL or ID is used.
 
-If you swap analytics: update the `script-src` (script origin) and `connect-src` (API origin — Umami POSTs to `/api/send`) entries in `SHARED_ORIGINS`/`CSP_DIRECTIVES` in `scripts/sync-csp-hashes.mjs` (single-sourced into both `public/_headers` and `Caddyfile` on build). A new inline shim is hashed automatically by the postbuild step.
+For local builds, export both values before `pnpm build`. The canonical
+`just deploy` build inherits them from its build environment; `build.env.sops`
+may hold the public values. `scripts/sync-csp-hashes.mjs` reads Umami's origin
+from the built script tag and adds it to `script-src` and `connect-src` in the
+Pages artifact, source `_headers`, and Caddyfile. Do not hand-edit generated
+CSP files.
 
 ## Contact form
 
