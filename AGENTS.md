@@ -103,26 +103,38 @@ Astro injects the short commit hash into the footer via `astro.config.mjs` (`imp
 
 The previously prepared standalone checkout at
 `/home/will/projects/personal-site-release` has diverged from the squash-merged
-`main`. Keep it and the original private canonical checkout untouched; do not
-rename, reset, clean, update, or repurpose either. This proposal makes no Ares
-checkout change and does not authorize deployment.
+`main`. Keep it and the original private Ares checkout untouched; do not
+rename, reset, clean, update, repurpose, or import content from either. The
+separate canonical local-main checkout used for reviewed integration may
+advance only through the guarded workflow below, after owner approval and
+required PR review, and only while clean and exactly at fetched `origin/main`.
+If it has user changes, stop; never stash, reset, clean, or overwrite them.
+This draft makes no Ares checkout change and does not authorize deployment.
 
 Propose `/home/will/projects/personal-site-release-v2` as a distinct,
 standalone clone, not a linked worktree. This path is **not active** and is not
 an authorized deployment source until the owner explicitly approves the
-proposal and a follow-up PR is reviewed and approved. Integrate that PR
-only through the guarded local-main fast-forward workflow: fetch the selected
-remote's `main`, then fast-forward the clean canonical local `main` to the
-exact reviewed task commit, push normally, then fetch and verify the remote
-SHA. The PR may remain the review surface; never merge it through a forge API,
-force-push. If canonical `main` is dirty or divergent, or the normal push is
-rejected, stop without stash, reset, or cleanup. Only after the published
-`main` SHA is verified may the fresh clone be created at that exact SHA. Do not
-copy
-`.git`, local history, submodule state, drafts, or content from another
-checkout. If the proposed path already exists, stop rather than overwrite it.
+proposal and a follow-up PR is reviewed and approved. The PR is the review
+surface; integrate it only through this guarded local-main fast-forward
+workflow, never through a forge merge API:
 
-Before any integration or deploy, require all of the following:
+1. In the canonical local-main checkout, require the exact
+   `https://github.com/pike00/personal-site.git` origin and branch `main`.
+2. Fetch the selected remote's `main`; require local `HEAD` to equal the fetched
+   `origin/main` and the root and submodules to be clean. If not, stop.
+3. Review the entire range from that fetched base to the exact approved task
+   SHA. Require it to contain only the reviewed task-owned commit(s), with no
+   private, local-only, or unapproved commits; record the exact target SHA.
+4. Fast-forward canonical local `main` only to that exact SHA, push normally,
+   then fetch and verify the remote SHA. Never push `main` ad hoc or force-push.
+   If history diverges, the checkout is dirty, or the push is rejected, stop
+   without stash, reset, cleanup, or another integration route.
+5. Only after the published `main` SHA is verified may the v2 clone be created,
+   directly from that merged `origin/main` at the exact approved SHA. Do not
+   copy `.git`, local history, submodule state, drafts, or content from another
+   checkout. If the proposed path already exists, stop rather than overwrite it.
+
+Before deployment, require all of the following on the v2 clone:
 
 1. `just context` reports `host=ares` and
    `repo=/home/will/projects/personal-site-release-v2`.
@@ -130,32 +142,28 @@ Before any integration or deploy, require all of the following:
    `https://github.com/pike00/personal-site.git` (no embedded credentials).
 3. The current branch is `main` and `git rev-parse --git-common-dir` resolves
    to this checkout's own `.git`, not another checkout's common directory.
-4. Initialize only the submodules pinned by this clone's gitlinks. Require
+4. Freshly fetch `origin main`; require local `HEAD`, fetched `origin/main`, and
+   the exact approved published SHA to match. Any mismatch or divergence is a
+   stop.
+5. Initialize only the submodules pinned by this clone's gitlinks. Require
    `git submodule status --recursive` to show each at its pinned commit, and
    require the root and each submodule's
    `git status --porcelain --ignore-submodules=none` to be empty. Never update
    submodules to branch tips.
-5. After the approved PR is published, freshly fetch `origin main`. Require
-   local `HEAD`, fetched `origin/main`, and the exact approved published SHA to
-   match, with a clean root and submodules. A mismatch or divergence is a stop.
-6. Never import, cherry-pick, or merge task, private, or local-only commits
-   into the release clone, and never push from it. All reviewed changes must
-   already be integrated through the authorized repo-owned workflow before
-   the clone is created.
-7. Require the root and every submodule to remain clean, then deploy only with
-   the repo-owned `just deploy` workflow and its existing safeguards; do not
-   deploy with a direct Wrangler command.
-8. The existing `just deploy` recipe only checks tracked/index changes, so the
-   preflight is mandatory; do not treat its dirty-tree check as sufficient.
+6. Never import, cherry-pick, or merge task, private, or local-only commits into
+   the release clone, and never push from it.
+7. Before any Umami-enabled deploy, require the generated CSP in
+   `public/_headers` and `Caddyfile` to already be published on `main`, so
+   `postbuild` leaves no tracked changes. Otherwise stop; do not rely on the
+   deploy build to create or publish those files.
+8. Deploy only with the repo-owned `just deploy` workflow and its existing
+   safeguards; do not deploy with a direct Wrangler command. The existing
+   recipe only checks tracked/index changes, so this preflight is mandatory.
 
-Never import task, private, or local-only commits or user content from another
-checkout. All reviewed changes must already be merged and published on
-`origin/main` before the release clone is created. Never deploy from a linked
-worktree. Keep `build.env.sops` encrypted and edit only through the documented
-SOPS edit workflow. Set public Umami build inputs there only after
-infrastructure gates pass. After deploy, verify the Pages/footer SHA, Umami
-script and correct site/pageview, and Matomo remains active; do not cut over or
-remove Matomo.
+Keep `build.env.sops` encrypted and edit only through the documented SOPS edit
+workflow. Set public Umami build inputs there only after infrastructure gates
+pass. After deploy, verify the Pages/footer SHA, Umami script and correct
+site/pageview, and Matomo remains active; do not cut over or remove Matomo.
 
 ### Secrets
 
