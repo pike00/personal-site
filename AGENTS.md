@@ -162,8 +162,8 @@ Before deployment, require all of the following on the v2 clone:
 
 Keep `build.env.sops` encrypted and edit only through the documented SOPS edit
 workflow. Set public Umami build inputs there only after infrastructure gates
-pass. After deploy, verify the Pages/footer SHA, Umami script and correct
-site/pageview, and Matomo remains active; do not cut over or remove Matomo.
+pass. After deploy, verify the Pages/footer SHA and the Umami script and
+correct site/pageview; ensure only the approved tracker is present.
 
 ### Secrets
 
@@ -267,12 +267,11 @@ Blog posts here are empirical, investigative technical pieces (see the neural-ne
 
 ## Analytics
 
-Personal-site keeps Matomo enabled by default in `src/layouts/BaseLayout.astro`
-(site ID 1). Umami is optional parallel tracking: Astro emits its script only
-for production builds when both `PUBLIC_UMAMI_URL` (HTTPS collector origin
-only, optional trailing slash) and `PUBLIC_UMAMI_WEBSITE_ID` (actual website
-UUID) are supplied. Leave both unset to preserve Matomo-only behavior; setting
-only one is an error. No default URL or ID is used.
+Personal-site uses only the optional Umami tracker in production. Astro emits
+its script only when both `PUBLIC_UMAMI_URL` (HTTPS collector origin only,
+optional trailing slash) and `PUBLIC_UMAMI_WEBSITE_ID` (actual website UUID)
+are supplied. Leave both unset to disable analytics; setting only one is an
+error. No default URL or ID is used.
 
 For local builds, export both values before `pnpm build`. The canonical
 `just deploy` build inherits them from its build environment; `build.env.sops`
