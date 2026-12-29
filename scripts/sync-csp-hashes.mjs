@@ -29,7 +29,6 @@ const DIST_DIR = "dist";
 // Out-of-document origins, single-sourced so analytics changes stay in sync
 // across both target files. Reference these in CSP_DIRECTIVES below.
 const SHARED_ORIGINS = {
-  matomo: "https://matomo.khanpikehome.com", // Matomo analytics (script + API)
   turnstile: "https://challenges.cloudflare.com", // Turnstile (contact form): api.js + iframe + siteverify
   // Algolia DocSearch (⌘K palette): search-API + crawler-fed index endpoints.
   // connect-src only — the DocSearch JS is bundled from npm, not a CDN.
@@ -40,9 +39,7 @@ const SHARED_ORIGINS = {
 
 // Build the full policy from the validated Umami origins found in the built HTML.
 function getCspDirectives(umamiOrigins) {
-  const trackerOrigins = [
-    ...new Set([SHARED_ORIGINS.matomo, ...umamiOrigins]),
-  ];
+  const trackerOrigins = [...new Set(umamiOrigins)];
   return [
     ["default-src", ["'self'"]],
     ["script-src", ["'self'", "__HASHES__", ...trackerOrigins, SHARED_ORIGINS.turnstile]],
