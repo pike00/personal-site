@@ -21,8 +21,7 @@ import '.project-kit/delivery.just'
 # sops with this repo's own .sops.yaml so it still works where the homelab
 # scripts aren't on PATH. `sops exec-env` is unusable here: it has no
 # --input-type and mis-detects a .sops dotenv as JSON (sops #717), so we always
-# decrypt explicitly. The dev stack needs no secrets and no .env — the preview
-# domain is hardcoded in preview-kit.toml's host_pattern.
+# decrypt explicitly. The dev stack needs no deploy secrets.
 _decrypt:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -31,44 +30,6 @@ _decrypt:
     else
         sops --config .sops.yaml --decrypt --input-type dotenv --output-type dotenv build.env.sops
     fi
-
-_deploy:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Deploy telemetry: emit start/complete to Loki (job=personal-site,
-    # script=deploy) and, when MATTERMOST_DEPLOY_WEBHOOK is set, post a one-line
-    # deploy ping. Both are fire-and-forget — loki.sh swallows errors and the
-    # curl is guarded — so neither can fail an otherwise-good deploy.
-    source scripts/loki.sh
-    start=$(date +%s)
-    sha=$(git rev-parse --short HEAD)
-    loki_emit deploy info started "sha=${sha}"
-    echo "→ building CV PDF"
-    pnpm build:cv
-    echo "→ building site (Astro + postbuild CSP-hash sync)"
-    pnpm build
-    echo "→ deploying dist/ at commit ${sha}"
-    pnpm exec wrangler pages deploy dist \
-        --project-name=personal-site \
-        --branch=main \
-        --commit-hash="$(git rev-parse HEAD)"
-    echo "→ purging Cloudflare cache..."
-    curl -sf -X POST \
-      "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/purge_cache" \
-      -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-      -H "Content-Type: application/json" \
-      --data '{"purge_everything":true}' | jq -r '.success'
-    elapsed=$(( $(date +%s) - start ))
-    loki_emit deploy info complete "elapsed_s=${elapsed}" "sha=${sha}"
-    # Optional Mattermost deploy ping (no-op when the webhook env is unset).
-    if [ -n "${MATTERMOST_DEPLOY_WEBHOOK:-}" ]; then
-        curl -sf --max-time 5 -X POST "${MATTERMOST_DEPLOY_WEBHOOK}" \
-          -H "Content-Type: application/json" \
-          --data "$(jq -nc --arg sha "$sha" --arg s "$elapsed" \
-            '{username:"pikemd.com deploy", text:("🚀 Deployed `" + $sha + "` to pikemd.com in " + $s + "s")}')" \
-          >/dev/null 2>&1 || echo "warn: Mattermost deploy ping failed (non-fatal)" >&2
-    fi
-    echo "✓ deployed personal-site @ ${sha}"
 
 # Run the Astro dev server bound to the tailnet (reachable from any tailnet
 # device, not LAN/internet). Override port with: just astro-dev 4322
@@ -87,28 +48,79 @@ build:
     pnpm build:cv
     pnpm build
 
-# Build the site and deploy to Cloudflare Pages. Replaces the old GHA
-# deploy.yml — all build + deploy steps run locally now.
+# Build and deploy to Cloudflare Pages only from the guarded recipe below.
 #
 # Credentials loaded from sops-encrypted build.env.sops; edit with `sopsx build.env.sops`.
 # Required keys: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID.
 # Optional key: MATTERMOST_DEPLOY_WEBHOOK — incoming webhook for a post-deploy ping.
-# Refuses to deploy on a dirty tree to keep the deployed commit traceable.
-deploy:
+# Deploy only from a clean standalone main matching the authoritative origin.
+deploy: context
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        echo "error: uncommitted changes — commit or stash before deploying" >&2
+    if [[ "$(git branch --show-current)" != main ||
+          "$(git rev-parse --path-format=absolute --git-common-dir)" != "$(git rev-parse --show-toplevel)/.git" ]]; then
+        echo "error: production deploy requires standalone local main, not a task branch or linked worktree" >&2
         exit 1
     fi
-    # Decrypt build.env.sops (via `just _decrypt` → sopsx) and source into this
-    # shell with set -a so the vars export into the `just _deploy` child.
-    # Process substitution keeps plaintext off disk. `sops exec-env` can't be
-    # used: no --input-type, mis-detects .sops as JSON (sops #717).
+    if [[ "$(git config --get branch.main.remote)" != origin ||
+          "$(git remote get-url origin)" != https://github.com/pike00/personal-site.git ]]; then
+        echo "error: production deploy requires main to track the authoritative personal-site origin" >&2
+        exit 1
+    fi
+    status=$(git status --porcelain --untracked-files=normal --ignore-submodules=none)
+    if [[ -n "$status" ]]; then
+        echo "error: production deploy requires a clean checkout and clean submodules" >&2
+        exit 1
+    fi
+    submodules=$(git submodule status --recursive)
+    if grep -q '^[+-U]' <<<"$submodules"; then
+        echo "error: production deploy requires all submodules initialized at their pinned commits" >&2
+        exit 1
+    fi
+    gitop -- git fetch --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main
+    local_sha=$(git rev-parse HEAD)
+    if [[ "$local_sha" != "$(git rev-parse refs/remotes/origin/main)" ]]; then
+        echo "error: local main must match fetched origin/main before production deploy" >&2
+        exit 1
+    fi
+    # Export the decrypted dotenv for build and deploy commands without writing it to disk.
     set -a
     . <(just _decrypt)
     set +a
-    just _deploy
+
+    # Telemetry is best-effort and cannot fail a deploy.
+    source scripts/loki.sh
+    start=$(date +%s)
+    sha=$(git rev-parse --short "$local_sha")
+    echo "→ building CV PDF"
+    pnpm build:cv
+    echo "→ building site (Astro + postbuild CSP-hash sync)"
+    pnpm build
+    if ! git diff --quiet -- HEAD -- Caddyfile public/_headers; then
+        echo "error: the build changed the tracked CSP files; land the generated CSP on main before deploying" >&2
+        exit 1
+    fi
+    echo "→ deploying dist/ at commit ${sha}"
+    pnpm exec wrangler pages deploy dist \
+        --project-name=personal-site \
+        --branch=main \
+        --commit-hash="$local_sha"
+    echo "→ purging Cloudflare cache..."
+    curl -sf -X POST \
+      "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/purge_cache" \
+      -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+      -H "Content-Type: application/json" \
+      --data '{"purge_everything":true}' | jq -r '.success'
+    elapsed=$(( $(date +%s) - start ))
+    loki_emit deploy info complete "elapsed_s=${elapsed}" "sha=${sha}"
+    if [ -n "${MATTERMOST_DEPLOY_WEBHOOK:-}" ]; then
+        curl -sf --max-time 5 -X POST "${MATTERMOST_DEPLOY_WEBHOOK}" \
+          -H "Content-Type: application/json" \
+          --data "$(jq -nc --arg sha "$sha" --arg s "$elapsed" \
+            '{username:"pikemd.com deploy", text:("🚀 Deployed `" + $sha + "` to pikemd.com in " + $s + "s")}')" \
+          >/dev/null 2>&1 || echo "warn: Mattermost deploy ping failed (non-fatal)" >&2
+    fi
+    echo "✓ deployed personal-site @ ${sha}"
 
 # Scaffold a new blog post in the blog-posts submodule.
 # Creates blog-posts/posts/<slug>.md with default frontmatter (draft: true)

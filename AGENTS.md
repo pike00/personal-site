@@ -57,113 +57,81 @@ Project-specific instructions. Defers to `~/.claude/CLAUDE.md` for global rules.
 Static site for pikemd.com. Astro 6 + React 19 + Tailwind 4. Deploys to **Cloudflare Pages** (the README still says "GitHub Pages" — stale). Production URL: https://pikemd.com.
 
 Public GitHub repo: `pike00/personal-site`. Per global rules: **never push without explicit user approval**.
+For authorized integration, use the guarded local-main fast-forward workflow
+below. A pull request is the review surface, not a forge merge route.
+Do not update, modify, or publish content from either submodule as part of a
+site guidance or deploy-guard change.
 
 ## Just recipes (run `just` for the full list)
 
-- `just deploy` (alias `just ship`) — refuses dirty tree, sources `build.env.sops`, builds CV + site, runs `wrangler pages deploy dist --commit-hash=<HEAD>`, purges the Cloudflare zone cache. Does **not** bump `package.json`, tag, or push — those are independent. This is the canonical deploy path; there is no CI fallback.
-- `just dev` — brings up the per-worktree preview stack at `https://<slug>.personal-site.khanpikehome.com` via `compose.worktree.yml` (Traefik-routed, hot-reloaded). No setup or `.env` needed: the preview domain is hardcoded in `preview-kit.toml`'s `host_pattern` (`{slug}.personal-site.khanpikehome.com`). First boot is slow because pnpm install runs inside the container; subsequent edits hot-reload through Vite's WebSocket. From `preview.just`.
-- `just astro-dev [port]` — bare Astro dev server bound to the host's Tailscale IP with `VITE_ALLOWED_HOSTS` set to the MagicDNS name. Default port 4321. Use this for pure host-side iteration without Traefik.
-- `just publish <slug>` — flips `draft: false` in `blog-posts/posts/<slug>.md`, commits+pushes the `pike00/blog` submodule, bumps the pointer here, pushes. Idempotent.
-- `just new-post <slug> [title]` — scaffold a new draft in `blog-posts/posts/`.
-- `just update-pubs` / `just update-blog` — fast-forward submodule + copy assets + commit pointer bump (no push).
+- `just deploy` (alias `just ship`) — requires a clean standalone `main` matching freshly fetched `origin/main`, with submodules pinned and clean. It sources `build.env.sops`, builds the CV and site, deploys the exact checked commit to Cloudflare Pages, and purges the cache. It does not bump versions, tag, or push.
+- This repo still has older generated Project Kit per-worktree preview recipes. Do not run `just dev` or `just pr` from a task branch or task worktree; use `just astro-dev [port]` for local iteration. The newer Project Kit source limits shared previews to clean canonical `main` at the fetched remote commit or an exact pushed tag reachable from it. That guard is not installed here.
+- `just publish <slug>` is a legacy recipe that directly publishes a post and updates the parent gitlink, then calls `just deploy`; do not use it as a substitute for reviewed integration or separate publication approval.
+- `just new-post <slug> [title]` scaffolds a draft in the blog-posts submodule.
+- `just update-pubs` / `just update-blog` update a submodule gitlink and copy assets; neither pushes.
 
 ## Deploy
 
 ### How it actually deploys
 
-**Local-only, no CI.** There is no `.github/workflows/` directory. Pushing to `main` archives the commit on GitHub but does **not** trigger a deploy. The only path to production is running `just deploy` on a machine that can decrypt `build.env.sops` (today: `ares`).
+**Deploys are local-only.** The only tracked workflow is the pull-request
+semantic-diff check; no main-push deployment workflow exists. Production uses
+the explicit `just deploy` command in an approved release checkout, on a
+machine that can decrypt `build.env.sops`. Pushing or merging `main` alone
+does not run that command. The exact published `main` commit identifies a
+deploy.
 
 ```
 just deploy
-  ├─ refuses dirty tree (uncommitted/staged changes)
-  ├─ sources build.env.sops via `just _decrypt` (→ `sopsx build.env.sops -d`,
-  │   falls back to `sops --config .sops.yaml --decrypt --input-type dotenv …`)
-  │   (NOT `sops exec-env` — no --input-type, mis-detects .sops as JSON, sops #717)
-  └─ just _deploy
-       ├─ pnpm build:cv            # Typst → public/cv.pdf
-       ├─ pnpm build               # build:{pdfs,blog-assets,citations} in parallel → astro build
-       │                           # → postbuild: scripts/sync-csp-hashes.mjs
-       ├─ pnpm exec wrangler pages deploy dist \  # wrangler is a devDep, NOT pnpm dlx
-       │     --project-name=personal-site \
-       │     --commit-hash=$(git rev-parse HEAD)
-       └─ POST /zones/$ZONE/purge_cache  (purge_everything: true)
+  ├─ requires a clean standalone main and initialized, clean pinned submodules
+  ├─ fetches `origin/main` and requires the exact local commit to match it
+  ├─ decrypts `build.env.sops` through `just _decrypt` without plaintext files
+  ├─ builds the CV PDF and site (including postbuild CSP generation)
+  ├─ refuses to deploy if the build changed tracked CSP files
+  ├─ deploys the exact checked commit to Cloudflare Pages
+  └─ purges the Cloudflare cache
 ```
 
-Astro injects the short commit hash into the footer via `astro.config.mjs` (`import.meta.env.COMMIT_HASH`), so the live footer should match the SHA passed to wrangler. Pages records the same SHA in its deployment metadata. If those diverge the deploy was run on a dirty tree against the rule, or against a stale checkout.
+Astro injects the short commit hash into the footer and Pages records that
+commit in its deployment metadata.
 
 ### Consequences worth knowing
 
-- **`git push` is decoupled from deploy.** Land commits on `main` whenever; nothing ships until someone runs `just deploy`. This is intentional — Cloudflare-Pages-via-GitHub-integration was retired in favor of local-first deploys (see global CLAUDE.md "Release tooling").
-- **No version bump, no tag.** Despite the verb being shared with other repos' `release-kit cut`, `just deploy` here neither edits `package.json` nor creates a git tag. The "version" surfaced in the footer is the commit short SHA, not a semver.
-- **No `repository_dispatch`, no `workflow_dispatch`.** External submodule pushes (`pike00/blog`, `pike00/publications`) do not trigger anything. To ship new submodule content, locally: bump the submodule pointer, commit, then `just deploy`. `just publish <slug>`, `just update-pubs`, and `just update-blog` automate the pointer bump.
-- **CSP hashes must regenerate before deploy.** `scripts/sync-csp-hashes.mjs` runs as the `postbuild` hook of `pnpm build`, so a clean `just deploy` handles it; only the alternative Caddy container path bypasses it (see below).
-- **The pre-push secret scanner runs on push, not deploy.** Going from "merged commit" to "live site" never reaches the scanner. Secrets in committed code WILL deploy. The scanner only protects the GitHub mirror.
+- **Integration is decoupled from deployment.** Land reviewed changes using the guarded local-main workflow below. Deployment requires separate approval and an explicit `just deploy`.
+- **No version bump, no tag.** The footer version is the deployed commit's short SHA, not semver.
+- **Submodule pushes do not trigger deployment.** Review and integrate parent gitlink changes separately from deployment.
+- **CSP must match the reviewed commit.** The postbuild step regenerates CSP files; if they change, land the generated CSP through review before deploying.
+- **The pre-push secret scanner runs on push, not deploy.** Keep the existing scanner and its allowlist in place.
+## Proposed fresh Ares release checkout v2 (pending review; not active)
 
-### Proposed fresh Ares release checkout v2 (pending review; not active)
+Keep `/home/will/projects/personal-site-release` and the original private Ares
+checkout untouched. This proposal makes no Ares checkout change and does not
+authorize deployment. Do not create or use `/home/will/projects/personal-site-release-v2`
+until the owner explicitly approves it and a follow-up PR is reviewed.
 
-The previously prepared standalone checkout at
-`/home/will/projects/personal-site-release` has diverged from the squash-merged
-`main`. Keep it and the original private Ares checkout untouched; do not
-rename, reset, clean, update, repurpose, or import content from either. The
-separate canonical local-main checkout used for reviewed integration may
-advance only through the guarded workflow below, after owner approval and
-required PR review, and only while clean and exactly at fetched `origin/main`.
-If it has user changes, stop; never stash, reset, clean, or overwrite them.
-This draft makes no Ares checkout change and does not authorize deployment.
+For an authorized integration, use the dedicated canonical local-main checkout,
+never the release clone. Require exact `origin` URL
+`https://github.com/pike00/personal-site.git`, branch `main`, and clean root
+and submodules. Fetch `origin/main`; local `HEAD` must equal it. Review the
+entire range to the exact approved task SHA for task-owned commits only.
+Fast-forward local `main` to that exact SHA, push normally, then fetch and
+verify its remote SHA. Stop on divergence, dirty state, or rejected push;
+never stash, reset, clean, force-push, or use a forge merge API.
 
-Propose `/home/will/projects/personal-site-release-v2` as a distinct,
-standalone clone, not a linked worktree. This path is **not active** and is not
-an authorized deployment source until the owner explicitly approves the
-proposal and a follow-up PR is reviewed and approved. The PR is the review
-surface; integrate it only through this guarded local-main fast-forward
-workflow, never through a forge merge API:
+Create the proposed v2 as a separate standalone clone only after the approved
+commit has been published and verified. Before any separately approved deploy,
+require `just context` to report the intended Ares host and exact clone path;
+verify its credential-free origin, standalone worktree, `main`, and local /
+fetched / approved SHA match. Initialize only submodules pinned by its
+gitlinks, and require clean root and submodule statuses. Never update them to
+branch tips, import local commits, or push from the release clone.
 
-1. In the canonical local-main checkout, require the exact
-   `https://github.com/pike00/personal-site.git` origin and branch `main`.
-2. Fetch the selected remote's `main`; require local `HEAD` to equal the fetched
-   `origin/main` and the root and submodules to be clean. If not, stop.
-3. Review the entire range from that fetched base to the exact approved task
-   SHA. Require it to contain only the reviewed task-owned commit(s), with no
-   private, local-only, or unapproved commits; record the exact target SHA.
-4. Fast-forward canonical local `main` only to that exact SHA, push normally,
-   then fetch and verify the remote SHA. Never push `main` ad hoc or force-push.
-   If history diverges, the checkout is dirty, or the push is rejected, stop
-   without stash, reset, cleanup, or another integration route.
-5. Only after the published `main` SHA is verified may the v2 clone be created,
-   directly from that merged `origin/main` at the exact approved SHA. Do not
-   copy `.git`, local history, submodule state, drafts, or content from another
-   checkout. If the proposed path already exists, stop rather than overwrite it.
-
-Before deployment, require all of the following on the v2 clone:
-
-1. `just context` reports `host=ares` and
-   `repo=/home/will/projects/personal-site-release-v2`.
-2. `git remote get-url origin` is exactly
-   `https://github.com/pike00/personal-site.git` (no embedded credentials).
-3. The current branch is `main` and `git rev-parse --git-common-dir` resolves
-   to this checkout's own `.git`, not another checkout's common directory.
-4. Freshly fetch `origin main`; require local `HEAD`, fetched `origin/main`, and
-   the exact approved published SHA to match. Any mismatch or divergence is a
-   stop.
-5. Initialize only the submodules pinned by this clone's gitlinks. Require
-   `git submodule status --recursive` to show each at its pinned commit, and
-   require the root and each submodule's
-   `git status --porcelain --ignore-submodules=none` to be empty. Never update
-   submodules to branch tips.
-6. Never import, cherry-pick, or merge task, private, or local-only commits into
-   the release clone, and never push from it.
-7. Before any Umami-enabled deploy, require the generated CSP in
-   `public/_headers` and `Caddyfile` to already be published on `main`, so
-   `postbuild` leaves no tracked changes. Otherwise stop; do not rely on the
-   deploy build to create or publish those files.
-8. Deploy only with the repo-owned `just deploy` workflow and its existing
-   safeguards; do not deploy with a direct Wrangler command. The existing
-   recipe only checks tracked/index changes, so this preflight is mandatory.
-
-Keep `build.env.sops` encrypted and edit only through the documented SOPS edit
-workflow. Set public Umami build inputs there only after infrastructure gates
-pass. After deploy, verify the Pages/footer SHA and the Umami script and
-correct site/pageview; ensure only the approved tracker is present.
+Use only `just deploy`, never direct Wrangler. Its recipe checks a clean
+standalone release checkout on the exact fetched `origin/main`, with
+initialized clean pinned submodules, and stops if build-generated CSP edits
+remain. This guard is necessary, but does not replace owner approval for the
+checkout, exact reviewed SHA, or production deployment. Keep `build.env.sops`
+encrypted and edit it only through the documented SOPS workflow.
 
 ### Secrets
 
@@ -230,10 +198,9 @@ Static origins currently allowlisted (in `SHARED_ORIGINS`): `https://umami.khanp
 
 ```sh
 npm install
-just dev             # tailnet-bound, reachable from other devices
+just astro-dev       # tailnet-bound, reachable from other devices
 # or: npm run dev    # localhost:4321 only
 ```
-
 `npm run dev` chains `build:pdfs` + `build:blog-assets` once at startup. The dev server does not re-run them on reload — restart after touching `publications/`, `blog-posts/`, or the CV `.typ` source. CV PDF is not rebuilt by the dev server at all; run `npm run build:cv` separately if you change the `.typ`.
 
 ## Content layout
